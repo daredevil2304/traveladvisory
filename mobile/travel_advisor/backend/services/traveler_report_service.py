@@ -61,11 +61,12 @@ class TravelerReportService:
             extraction_confidence
         )
 
-        # Deduplication safeguard: prevent duplicate entries created within 45 seconds
+        # Deduplication safeguard: prevent identical duplicate submissions within 45 seconds
+        # (Allow updates from the same user if any condition value changed)
         from datetime import timedelta
         from services.timezone_service import get_ist_now
         cutoff = get_ist_now() - timedelta(seconds=45)
-        
+
         recent_duplicate = (
             db.query(TravelerReport)
             .filter(
@@ -76,14 +77,13 @@ class TravelerReportService:
             .first()
         )
         if recent_duplicate is not None:
-            same_user = (user_id and recent_duplicate.user_id == user_id)
             same_content = (
-                recent_duplicate.rain == rain and
-                recent_duplicate.visibility == visibility and
-                recent_duplicate.unusual_conditions == unusual_conditions and
-                recent_duplicate.traffic == traffic
+                recent_duplicate.rain == rain
+                and recent_duplicate.visibility == visibility
+                and recent_duplicate.unusual_conditions == unusual_conditions
+                and recent_duplicate.traffic == traffic
             )
-            if same_user or same_content:
+            if same_content:
                 if trip_id and not recent_duplicate.trip_id:
                     recent_duplicate.trip_id = trip_id
                     db.commit()
@@ -213,6 +213,9 @@ class TravelerReportService:
         if not normalized_region:
             return None
 
+        if normalized_region == "R8":
+            normalized_region = "R7"
+
         get_segment_details(normalized_region)
 
         return normalized_region
@@ -286,6 +289,8 @@ class TravelerReportService:
         """
 
         normalized_region = route_region.strip().upper()
+        if normalized_region == "R8":
+            normalized_region = "R7"
 
         get_segment_details(normalized_region)
 

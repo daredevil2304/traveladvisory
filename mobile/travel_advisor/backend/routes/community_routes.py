@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models.traveler_report import TravelerReport
+from models.user import User
 from services.timezone_service import format_ist_iso, get_ist_now
 from services.traveler_report_service import traveler_report_service
 
@@ -89,6 +90,7 @@ REGION_NAME_TO_CODE: dict[str, str] = {
     "talegaon": "R7",
     "wakad": "R7",
     "pune": "R7",
+    "r8": "R7",
 }
 
 # ================================================================
@@ -110,6 +112,8 @@ class CommunityReportSubmitRequest(BaseModel):
 def _normalize_region_code(region_input: str) -> str:
     cleaned = region_input.strip()
     upper = cleaned.upper()
+    if upper == "R8":
+        return "R7"
     if upper in REGION_METADATA:
         return upper
 
@@ -118,10 +122,40 @@ def _normalize_region_code(region_input: str) -> str:
         return REGION_NAME_TO_CODE[lower]
 
     for key, code in REGION_NAME_TO_CODE.items():
-        if any([key in lower, lower in key]):
+        if key in lower or lower in key:
             return code
 
     return "R1"
+
+
+def _resolve_valid_user_id(db: Session, requested_user_id: int | None) -> int:
+    """Ensures a valid user row exists before inserting TravelerReport (FK constraint)."""
+    user = None
+    if requested_user_id is not None:
+        user = db.query(User).filter(User.id == requested_user_id).first()
+
+    if user is None:
+        user = (
+            db.query(User)
+            .filter(User.is_active == True)
+            .order_by(User.id.asc())
+            .first()
+        )
+
+    if user is None:
+        user = User(
+            full_name="Corridor Traveler",
+            email="traveler@mumbaipune.internal",
+            mobile="9999999999",
+            password_hash="system_guest_account",
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    return user.id
 
 
 def _assess_report_hazards(report: TravelerReport) -> tuple[bool, list[str]]:
@@ -129,7 +163,7 @@ def _assess_report_hazards(report: TravelerReport) -> tuple[bool, list[str]]:
 
     # Visibility assessment
     vis = (report.visibility or "").lower()
-    if any(k in vis for k in ["fog", "mist", "near zero", "poor", "low", "hard to see", "< 200m", "500m"]):
+    if any(k in vis for k in ["fog", "mist", "near zero", "poor", "low", "hard to see", "< 200m", "500m", "reduced"]):
         hazards.append(f"Visibility: {report.visibility}")
 
     # Rainfall assessment
@@ -139,12 +173,12 @@ def _assess_report_hazards(report: TravelerReport) -> tuple[bool, list[str]]:
 
     # Road condition assessment
     cond = (report.unusual_conditions or "").lower()
-    if any(k in cond for k in ["landslide", "rock", "water", "pothole", "slippery", "debris", "accident", "hazard", "rough"]):
+    if any(k in cond for k in ["landslide", "rock", "water", "pothole", "slippery", "debris", "accident", "hazard", "rough", "wet"]):
         hazards.append(f"Road condition: {report.unusual_conditions}")
 
     # Traffic assessment
     trf = (report.traffic or "").lower()
-    if any(k in trf for k in ["standstill", "heavy", "congestion", "jam", "severe", "stopped", "slow", "crawl"]):
+    if any(k in trf for k in ["standstill", "heavy", "congestion", "jam", "severe", "stopped", "slow", "crawl", "delay", "moderate"]):
         hazards.append(f"Traffic: {report.traffic}")
 
     return len(hazards) > 0, hazards
@@ -203,20 +237,22 @@ def get_live_community_reports(
         if remaining_minutes <= 0 or age_minutes >= (effective_hours * 60):
             continue
 
-        # In-memory deduplication: suppress duplicates submitted within 90 seconds
+        # In-memory deduplication: suppress identical duplicates submitted within 45 seconds
         fingerprint = (
             report.route_region,
             report.rain,
             report.visibility,
             report.unusual_conditions,
             report.traffic,
-            int(created_dt.timestamp() // 90),
+            int(created_dt.timestamp() // 45),
         )
         if fingerprint in seen_report_fingerprints:
             continue
         seen_report_fingerprints.add(fingerprint)
 
         region_code = (report.route_region or "").strip().upper()
+        if region_code == "R8":
+            region_code = "R7"
         if region_code not in REGION_METADATA:
             # Fallback to identify by keywords in message
             msg = (report.raw_message or "").lower()
@@ -271,7 +307,7 @@ def get_live_community_reports(
 
         # Determine severity level
         is_high = any(
-            any(crit in h.lower() for crit in ["near zero", "dense fog", "landslide", "waterlog", "standstill", "heavy downpour"])
+            any(crit in h.lower() for crit in ["near zero", "dense fog", "landslide", "waterlog", "standstill", "heavy downpour", "heavy congestion"])
             for h in all_hazards
         )
 
@@ -324,7 +360,7 @@ def submit_community_road_report(
 
     lat = payload.latitude if payload.latitude is not None else meta["latitude"]
     lon = payload.longitude if payload.longitude is not None else meta["longitude"]
-    user_id = payload.user_id if payload.user_id is not None else 1
+    user_id = _resolve_valid_user_id(db, payload.user_id)
 
     parts = []
     if payload.rain:

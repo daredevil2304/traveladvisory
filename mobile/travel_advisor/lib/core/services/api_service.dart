@@ -694,7 +694,7 @@ class ApiService {
       if (e is ApiException) {
         rethrow;
       }
-      return {'status': 'recorded_locally'};
+      throw ApiException('Network error while saving live observation: $e');
     }
   }
 

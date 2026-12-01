@@ -542,9 +542,14 @@ def submit_trip_observation(
 
     msg = "; ".join(parts) if parts else "Traveler highway live update"
 
+    from routes.community_routes import _normalize_region_code, _resolve_valid_user_id
+
+    resolved_region = _normalize_region_code(resolved_region)
+    valid_user_id = _resolve_valid_user_id(db, user_id)
+
     report = traveler_report_service.create_report(
         db=db,
-        user_id=user_id,
+        user_id=valid_user_id,
         trip_id=trip.id,
         latitude=lat,
         longitude=lon,
@@ -559,15 +564,21 @@ def submit_trip_observation(
     )
 
     # Immediately re-analyze the trip so the updated analysis incorporating
-    # this fresh observation is returned right away and stored in trip.analysis_data
-    analysis_result = trip_analysis_service.analyze_trip(
-        db=db,
-        trip_id=trip.id,
-    )
-    analysis_dict = analysis_result.to_dict()
-    trip.analysis_data = analysis_dict
-    db.commit()
-    db.refresh(trip)
+    # this fresh observation is returned right away and stored in trip.analysis_data.
+    # Guarded so a transient ML/weather failure never masks a saved observation.
+    analysis_dict = trip.analysis_data
+    try:
+        analysis_result = trip_analysis_service.analyze_trip(
+            db=db,
+            trip_id=trip.id,
+        )
+        analysis_dict = analysis_result.to_dict()
+        trip.analysis_data = analysis_dict
+        db.commit()
+        db.refresh(trip)
+    except Exception as exc:
+        db.rollback()
+        print(f"Warning: post-observation trip re-analysis failed for trip {trip.id}: {exc}")
 
     return {
         "status": "success",
@@ -575,7 +586,7 @@ def submit_trip_observation(
         "report_id": report.id,
         "route_region": resolved_region,
         "message": "Observation recorded successfully.",
-        "analysis": analysis_result.to_dict(),
+        "analysis": analysis_dict,
     }
 
 

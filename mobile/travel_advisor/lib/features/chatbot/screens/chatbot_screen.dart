@@ -262,10 +262,13 @@ class _ChatbotScreenState
      * Immediately exit live updates collection and answer the question.
      */
     if (_isCollectingLiveUpdates) {
-      if (_isTripQuery(message) || message.toLowerCase().contains('report')) {
+      if (_shouldExitLiveUpdates(message)) {
+        final lowerMsg = message.toLowerCase().trim();
         _isCollectingLiveUpdates = false;
         _step = _ConversationStep.postAnalysis;
-        if (message.toLowerCase().contains('report')) {
+        if (lowerMsg.contains('view journey report') ||
+            lowerMsg.contains('open report') ||
+            lowerMsg == 'report') {
           _openJourneyReport();
         } else {
           _handlePostAnalysisMessage(message);
@@ -316,8 +319,22 @@ class _ChatbotScreenState
       }
     }
 
-    if (value.contains('Community Road Alerts') || value.contains('Road Alerts')) {
+    if (value.contains('Community Road Alerts') ||
+        value.contains('Road Alerts') ||
+        value.contains('Live Road Updates')) {
       Navigator.pushNamed(context, AppRoutes.liveRoadUpdates);
+      return;
+    }
+
+    if (value.contains('Share Live Update')) {
+      _addUserMessage(value);
+      _startLiveUpdatesQuestionnaire();
+      return;
+    }
+
+    if (value.contains('Retry Sending Update')) {
+      _addUserMessage(value);
+      _finishLiveUpdates(skipped: false);
       return;
     }
 
@@ -328,8 +345,9 @@ class _ChatbotScreenState
         _step == _ConversationStep.liveUpdateHazards ||
         _step == _ConversationStep.liveUpdateTraffic;
 
-    // If live updates collection was active and the user selected a post-analysis question
-    if (isLiveUpdatesActive && _isTripQuery(value)) {
+    // Only abort live updates if the tapped option is a genuine trip/report question
+    // rather than an answer like "Moderate delay" or a Ghat segment selection.
+    if (isLiveUpdatesActive && _shouldExitLiveUpdates(value)) {
       _isCollectingLiveUpdates = false;
       _step = _ConversationStep.postAnalysis;
       _addUserMessage(value);
@@ -1221,8 +1239,12 @@ final Map<String, dynamic> analysisData =
               'Why is this score low?',
               'Which road section needs care?',
               'What precautions should I take?',
+              '📢 Share Live Update',
             ]
-          : const [],
+          : const [
+              '📢 Share Live Update',
+              '🚨 View Live Road Updates',
+            ],
     );
   } on ApiException catch (e) {
     if (!mounted) {
@@ -1447,16 +1469,15 @@ final Map<String, dynamic> analysisData =
       return;
     }
 
-    // 2. If user asked a trip / report question or wants to view report
-    if (_isTripQuery(message) ||
-        message.contains('Report') ||
-        message.contains('View Journey Report') ||
-        message.contains('Open Report')) {
+    // 2. Only abort live updates if the user explicitly requested the Journey Report
+    // or asked a trip question that is not a valid answer to the current prompt.
+    if (_shouldExitLiveUpdates(message)) {
+      final lowerMsg = message.toLowerCase().trim();
       _isCollectingLiveUpdates = false;
       _step = _ConversationStep.postAnalysis;
-      if (message.contains('Report') ||
-          message.contains('View Journey Report') ||
-          message.contains('Open Report')) {
+      if (lowerMsg.contains('view journey report') ||
+          lowerMsg.contains('open report') ||
+          lowerMsg == 'report') {
         _openJourneyReport();
       } else {
         _handlePostAnalysisMessage(message);
@@ -1644,30 +1665,35 @@ final Map<String, dynamic> analysisData =
 
   Future<void> _finishLiveUpdates({required bool skipped}) async {
     _isCollectingLiveUpdates = false;
-    _liveUpdatesSubmitted = true;
     _step = _ConversationStep.postAnalysis;
 
     if (skipped) {
+      _liveUpdatesSubmitted = true;
       _addBotMessage(
-        'Live road updates skipped. Feel free to ask any questions regarding your route!',
+        'Live road updates skipped. Feel free to ask any questions regarding your route or share an update anytime!',
         quickReplies: const [
           'Why is this score low?',
           'Which road section needs care?',
           'What precautions should I take?',
+          '📢 Share Live Update',
           '📊 Open Report Again',
         ],
       );
       return;
     }
 
-    final String resolvedRegion = _selectedReportRegion ?? 'R1';
+    String resolvedRegion = (_selectedReportRegion ?? 'R1').toUpperCase();
+    if (resolvedRegion == 'R8') {
+      resolvedRegion = 'R7';
+    }
     final String segName = _corridorSegmentMap[resolvedRegion] ?? resolvedRegion;
     final String fullReportMessage =
         'Live driver update for $segName: Rain: $_rain; Visibility: $_visibility; Road: $_unusualConditions; Traffic: $_traffic';
 
-    // Submit single report: if part of an active trip, submit via observation (which
-    // automatically registers in Community Road Alerts and re-analyzes the trip without duplication).
-    // If not in a trip, submit directly to community reports.
+    bool savedToServer = false;
+
+    // 1. Prefer trip observation endpoint when an active trip exists so both
+    // TravelerReport persistence and trip re-analysis run together.
     if (_tripId != null) {
       try {
         final submitRes = await ApiService.submitObservation(
@@ -1681,6 +1707,10 @@ final Map<String, dynamic> analysisData =
           unusualConditions: _unusualConditions,
           rawMessage: fullReportMessage,
         );
+        if (submitRes['report_id'] != null ||
+            submitRes['status'] == 'success') {
+          savedToServer = true;
+        }
         final dynamic analysisPayload = submitRes['analysis'];
         if (analysisPayload != null && analysisPayload is Map && mounted) {
           setState(() {
@@ -1688,11 +1718,14 @@ final Map<String, dynamic> analysisData =
           });
         }
       } catch (e) {
-        debugPrint('Error submitting trip observation: $e');
+        debugPrint('Error submitting trip observation, falling back to /community/report: $e');
       }
-    } else {
+    }
+
+    // 2. Fallback or direct standalone submission via /community/report.
+    if (!savedToServer) {
       try {
-        await ApiService.submitCommunityReport(
+        final communityRes = await ApiService.submitCommunityReport(
           routeRegion: resolvedRegion,
           visibility: _visibility,
           rain: _rain,
@@ -1702,19 +1735,40 @@ final Map<String, dynamic> analysisData =
           latitude: _latitude,
           longitude: _longitude,
         );
+        if (communityRes['report_id'] != null ||
+            communityRes['status'] == 'success') {
+          savedToServer = true;
+        }
       } catch (e) {
         debugPrint('Error broadcasting community report: $e');
       }
     }
 
+    if (!mounted) return;
+
+    if (!savedToServer) {
+      _liveUpdatesSubmitted = false;
+      _addBotMessage(
+        '⚠️ Could not sync your live update for **$segName** to the server right now. Please check your connection and tap **Retry Sending Update**.',
+        quickReplies: const [
+          '🔄 Retry Sending Update',
+          '📊 Open Report Again',
+          '🚨 View Live Road Updates',
+        ],
+      );
+      return;
+    }
+
+    _liveUpdatesSubmitted = true;
     _addBotMessage(
-      '✅ Thank you! Your live update for **$segName** has been recorded and broadcast to all travelers in **Community Road Alerts**.\n\nFeel free to ask any questions regarding road conditions, traffic delays, or Ghat weather along your route.',
+      '✅ Thank you! Your live update for **$segName** has been recorded and broadcast to all travelers in **Live Road Updates**.\n\nFeel free to ask any questions regarding road conditions, traffic delays, or Ghat weather along your route.',
       quickReplies: const [
         'Why is this score low?',
         'Which road section needs care?',
         'What precautions should I take?',
+        '📢 Share Live Update',
         '📊 Open Report Again',
-        '🚨 View Community Road Alerts',
+        '🚨 View Live Road Updates',
       ],
     );
   }
@@ -1977,9 +2031,15 @@ final Map<String, dynamic> analysisData =
           'Why is this score low?',
           'Which road section needs care?',
           'What precautions should I take?',
+          '📢 Share Live Update',
           '📊 Open Report Again',
         ],
       );
+      return;
+    }
+
+    if (_isShareLiveUpdateIntent(userMessage)) {
+      _startLiveUpdatesQuestionnaire();
       return;
     }
 
@@ -2010,8 +2070,9 @@ final Map<String, dynamic> analysisData =
           'Why is this score low?',
           'Which road section needs care?',
           'What precautions should I take?',
+          '📢 Share Live Update',
           '📊 Open Report Again',
-          '🚨 View Community Road Alerts',
+          '🚨 View Live Road Updates',
         ]);
         return;
       }
@@ -2037,8 +2098,9 @@ final Map<String, dynamic> analysisData =
       'Why is this score low?',
       'Which road section needs care?',
       'What precautions should I take?',
+      '📢 Share Live Update',
       '📊 Open Report Again',
-      '🚨 View Community Road Alerts',
+      '🚨 View Live Road Updates',
     ]);
   }
 
@@ -2577,6 +2639,79 @@ final Map<String, dynamic> analysisData =
       return true;
     }
     return false;
+  }
+
+  bool _matchesActiveLiveUpdateStep(String text) {
+    final lower = text.toLowerCase().trim();
+    switch (_step) {
+      case _ConversationStep.liveUpdateRegion:
+        return lower.contains('confirm') ||
+            lower == 'yes' ||
+            lower == 'correct' ||
+            lower == 'ok' ||
+            lower == 'proceed' ||
+            lower.contains('mumbai') ||
+            lower.contains('panvel') ||
+            lower.contains('khalapur') ||
+            lower.contains('khopoli') ||
+            lower.contains('bhor') ||
+            lower.contains('khandala') ||
+            lower.contains('lonavala') ||
+            lower.contains('kamshet') ||
+            lower.contains('pune') ||
+            (lower.startsWith('r') && lower.length == 2);
+      case _ConversationStep.liveUpdateRain:
+        return _validateRainInput(text) != null;
+      case _ConversationStep.liveUpdateVisibility:
+        return _validateVisibilityInput(text) != null;
+      case _ConversationStep.liveUpdateHazards:
+        return _validateHazardsInput(text) != null;
+      case _ConversationStep.liveUpdateTraffic:
+        return _validateTrafficInput(text) != null;
+      default:
+        return false;
+    }
+  }
+
+  bool _shouldExitLiveUpdates(String text) {
+    final lower = text.toLowerCase().trim();
+    if (lower.contains('view journey report') ||
+        lower.contains('open report') ||
+        lower == 'report') {
+      return true;
+    }
+    if (!_isTripQuery(text)) {
+      return false;
+    }
+    if (_matchesActiveLiveUpdateStep(text)) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _isShareLiveUpdateIntent(String text) {
+    final lower = text.toLowerCase().trim();
+    if (lower.contains('?') ||
+        lower.startsWith('why') ||
+        lower.startsWith('what') ||
+        lower.startsWith('which') ||
+        lower.startsWith('how')) {
+      return false;
+    }
+    return lower.contains('share live update') ||
+        lower.contains('report live update') ||
+        lower.contains('post live update') ||
+        lower.contains('submit live update') ||
+        lower.contains('report road') ||
+        lower.contains('share road') ||
+        lower.contains('post road') ||
+        lower.contains('update road') ||
+        lower.contains('report condition') ||
+        lower.contains('share update') ||
+        lower.contains('add road update') ||
+        lower.contains('i want to report') ||
+        lower == 'live update' ||
+        lower == 'live updates';
   }
 
   bool _isMeaningfulQuery(String text) {
