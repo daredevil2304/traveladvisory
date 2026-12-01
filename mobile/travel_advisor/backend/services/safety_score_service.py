@@ -304,6 +304,35 @@ class SafetyScoreService:
         "other": 60.0,
     }
 
+    SAFE_ROAD_CONDITIONS = {
+        "none",
+        "nothing",
+        "nothing unusual",
+        "smooth",
+        "dry",
+        "smooth / dry",
+        "smooth/dry",
+        "clear",
+        "good",
+        "normal",
+        "fine",
+        "ok",
+        "safe",
+    }
+
+    @classmethod
+    def is_safe_road_condition(cls, value: Any) -> bool:
+        """Return True when road condition text represents safe/clear pavement."""
+        if not isinstance(value, str):
+            return False
+        cleaned = value.strip().casefold()
+        if not cleaned or cleaned in cls.SAFE_ROAD_CONDITIONS or cleaned == "null":
+            return True
+        return any(
+            token in cleaned
+            for token in ("smooth", "dry", "nothing unusual", "no hazard")
+        )
+
     # -------------------------------------------------------------
     # Public API
     # -------------------------------------------------------------
@@ -413,7 +442,7 @@ class SafetyScoreService:
             else None
         )
 
-        if unusual_cond and safety_score is not None:
+        if unusual_cond and not self.is_safe_road_condition(unusual_cond) and safety_score is not None:
             cond_key = str(unusual_cond).strip().lower()
             severity = 0.25
             for k, s in self.HAZARD_SEVERITY_MAP.items():
@@ -561,17 +590,13 @@ class SafetyScoreService:
             if isinstance(fog, str) and fog.casefold() not in {"none"}:
                 risk_factors.append(f"Fog hazard: {fog} reported on stretch.")
 
-        SAFE_ROAD_CONDITIONS = {
-            "none", "nothing", "nothing unusual", "smooth", "dry", "smooth / dry",
-            "smooth/dry", "clear", "good", "normal", "fine", "ok", "safe"
-        }
         if isinstance(traveler_result, dict):
             unusual = traveler_result.get("unusual_conditions")
             if (
                 isinstance(unusual, str)
                 and unusual.strip()
-                and unusual.casefold() not in SAFE_ROAD_CONDITIONS
-                and not any(s in unusual.casefold() for s in ["smooth", "dry", "clear", "normal", "good", "safe"])
+                and not self.is_safe_road_condition(unusual)
+                and not any(s in unusual.casefold() for s in ["clear", "normal", "good", "safe"])
             ):
                 hazard_reps = traveler_result.get("hazard_reports", [])
                 h_cnt = traveler_result.get("unusual_conditions_count", len(hazard_reps) if hazard_reps else 1)

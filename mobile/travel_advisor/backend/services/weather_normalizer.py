@@ -193,16 +193,16 @@ class WeatherNormalizer:
         if visibility_km >= 10:
             return "Very Clear"
 
-        if visibility_km >= 7:
+        if visibility_km >= 6:
             return "Clear"
 
-        if visibility_km >= 5:
+        if visibility_km >= 2.5:
             return "Slightly Reduced"
 
-        if visibility_km >= 3:
+        if visibility_km >= 1.0:
             return "Moderately Reduced"
 
-        if visibility_km >= 1:
+        if visibility_km >= 0.5:
             return "Poor"
 
         return "Very Poor"

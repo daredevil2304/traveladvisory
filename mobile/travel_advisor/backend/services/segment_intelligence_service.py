@@ -602,7 +602,7 @@ class SegmentIntelligenceService:
             if (
                 isinstance(raw_unusual, str)
                 and raw_unusual.strip()
-                and raw_unusual.casefold() not in {"none", "null", "smooth", "dry", "clear", "normal", "good", "safe"}
+                and not safety_score_service.is_safe_road_condition(raw_unusual)
             ):
                 created = report.get("created_at")
                 if isinstance(created, str):
