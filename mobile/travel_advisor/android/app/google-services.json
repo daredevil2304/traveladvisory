@@ -12,7 +12,20 @@
           "package_name": "com.example.travel_advisor"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "508227820593-aodvhel5md036jd2d5frj6nrbltvd5sb.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.travel_advisor",
+            "certificate_hash": "c92d5d6cbe91ad0d6ab5f4ff8489360193991ea0"
+          }
+        },
+        {
+          "client_id": "508227820593-ra5oi19vorvkkp83h24urkqvl88vcj7q.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDIEmBZGTIyGT42q_b6sRqmkXrRd6QA44Y"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "508227820593-ra5oi19vorvkkp83h24urkqvl88vcj7q.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
