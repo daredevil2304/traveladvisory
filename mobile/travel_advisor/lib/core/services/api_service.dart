@@ -26,7 +26,7 @@ class ApiService {
       'https://traveladvisory-b15b.onrender.com';
 
   static const Duration requestTimeout =
-      Duration(seconds: 45);
+      Duration(seconds: 60);
 
   // ============================================================
   // REGISTER
@@ -287,10 +287,19 @@ class ApiService {
   static Future<Map<String, dynamic>> verifyPhoneSession({
     required String mobile,
     bool isLogin = false,
+    String? firebaseIdToken,
   }) async {
     final uri = Uri.parse('$baseUrl/auth/verify-phone-session');
 
     try {
+      final body = <String, dynamic>{
+        'mobile': mobile.trim(),
+        'is_login': isLogin,
+      };
+      if (firebaseIdToken != null && firebaseIdToken.isNotEmpty) {
+        body['firebase_id_token'] = firebaseIdToken;
+      }
+
       final response = await http
           .post(
             uri,
@@ -298,10 +307,7 @@ class ApiService {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
             },
-            body: jsonEncode({
-              'mobile': mobile.trim(),
-              'is_login': isLogin,
-            }),
+            body: jsonEncode(body),
           )
           .timeout(requestTimeout);
 
@@ -405,8 +411,10 @@ class ApiService {
   static Future<Map<String, dynamic>>
       resetPassword({
     required String identifier,
-    required String otp,
+    String? otp,
     required String newPassword,
+    bool firebaseVerified = false,
+    String? firebaseIdToken,
   }) async {
     final uri =
         Uri.parse(
@@ -414,6 +422,18 @@ class ApiService {
     );
 
     try {
+      final body = <String, dynamic>{
+        'identifier': identifier.trim(),
+        'new_password': newPassword,
+        'firebase_verified': firebaseVerified,
+      };
+      if (otp != null && otp.trim().isNotEmpty) {
+        body['otp'] = otp.trim();
+      }
+      if (firebaseIdToken != null && firebaseIdToken.isNotEmpty) {
+        body['firebase_id_token'] = firebaseIdToken;
+      }
+
       final response = await http
           .post(
             uri,
@@ -421,11 +441,7 @@ class ApiService {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
             },
-            body: jsonEncode({
-              'identifier': identifier.trim(),
-              'otp': otp.trim(),
-              'new_password': newPassword,
-            }),
+            body: jsonEncode(body),
           )
           .timeout(requestTimeout);
 

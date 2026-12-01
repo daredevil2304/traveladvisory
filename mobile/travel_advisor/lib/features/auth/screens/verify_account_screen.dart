@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../app/routes.dart';
-
 import '../../../core/services/api_service.dart';
 
 class VerifyAccountScreen extends StatefulWidget {
@@ -22,50 +21,41 @@ class _VerifyAccountScreenState
   final _formKey = GlobalKey<FormState>();
 
   late final TextEditingController _identifierController;
-  final TextEditingController _otpController =
-      TextEditingController();
 
   bool _isSendingOtp = false;
-  bool _isVerifying = false;
-  bool _otpSent = false;
 
   @override
-void initState() {
-  super.initState();
-
-  _identifierController = TextEditingController();
-}
-
-@override
-void didChangeDependencies() {
-  super.didChangeDependencies();
-
-  if (_identifierController.text.isNotEmpty) {
-    return;
+  void initState() {
+    super.initState();
+    _identifierController = TextEditingController();
   }
 
-  final arguments =
-      ModalRoute.of(context)?.settings.arguments;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
 
-  if (arguments is Map<String, dynamic>) {
-    final identifier =
-        arguments['identifier']?.toString();
+    if (_identifierController.text.isNotEmpty) {
+      return;
+    }
 
-    if (identifier != null && identifier.isNotEmpty) {
-      _identifierController.text = identifier;
+    final arguments = ModalRoute.of(context)?.settings.arguments;
+
+    if (arguments is Map<String, dynamic>) {
+      final identifier = arguments['identifier']?.toString();
+      if (identifier != null && identifier.isNotEmpty) {
+        _identifierController.text = identifier;
+      }
     }
   }
-}
 
   @override
   void dispose() {
     _identifierController.dispose();
-    _otpController.dispose();
     super.dispose();
   }
 
   // ============================================================
-  // SEND / RESEND OTP
+  // SEND VERIFICATION SMS OTP VIA FIREBASE
   // ============================================================
 
   Future<void> _sendOtp() async {
@@ -79,36 +69,42 @@ void didChangeDependencies() {
       _isSendingOtp = true;
     });
 
-    try {
-      final response =
-          await ApiService.resendVerificationOtp(
-        identifier: _identifierController.text.trim(),
-      );
+    final identifier = _identifierController.text.trim();
 
-      final developmentOtp =
-          response['development_otp']?.toString();
+    try {
+      final response = await ApiService.resendVerificationOtp(
+        identifier: identifier,
+      );
 
       if (!mounted) {
         return;
       }
 
-      setState(() {
-        _otpSent = true;
-      });
-
-      if (developmentOtp != null &&
-          developmentOtp.isNotEmpty) {
-        debugPrint(
-          'DEVELOPMENT VERIFICATION OTP: $developmentOtp',
-        );
+      String? mobile = response['mobile']?.toString();
+      if ((mobile == null || mobile.trim().isEmpty) &&
+          !identifier.contains('@')) {
+        mobile = identifier;
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Verification OTP generated successfully.',
+      if (mobile == null || mobile.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No mobile number found for this account.',
+            ),
           ),
-        ),
+        );
+        return;
+      }
+
+      Navigator.pushNamed(
+        context,
+        AppRoutes.otp,
+        arguments: {
+          'identifier': identifier,
+          'mobile': mobile.trim(),
+          'isLogin': false,
+        },
       );
     } on ApiException catch (e) {
       if (!mounted) {
@@ -142,123 +138,12 @@ void didChangeDependencies() {
   }
 
   // ============================================================
-  // VERIFY OTP
-  // ============================================================
-
-  Future<void> _verifyOtp() async {
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
-
-    if (!_otpSent) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Please send the verification OTP first.',
-          ),
-        ),
-      );
-      return;
-    }
-
-    FocusScope.of(context).unfocus();
-
-    setState(() {
-      _isVerifying = true;
-    });
-
-    try {
- final response = await ApiService.verifyOtp(
-  identifier: _identifierController.text.trim(),
-  otp: _otpController.text.trim(),
-);
-
-      if (!mounted) {
-        return;
-      }
-
-      final isVerified =
-          response['is_verified'] == true;
-
-      if (!isVerified) {
-        throw ApiException(
-          'Account verification was not completed.',
-        );
-      }
-
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) {
-          return AlertDialog(
-            title: const Text(
-              'Account Verified',
-            ),
-            content: const Text(
-              'Your account has been verified successfully.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(dialogContext);
-                },
-                child: const Text('CONTINUE'),
-              ),
-            ],
-          );
-        },
-      );
-
-      if (!mounted) {
-        return;
-      }
-
-      Navigator.pushNamedAndRemoveUntil(
-        context,
-        AppRoutes.dashboard,
-        (route) => false,
-      );
-    } on ApiException catch (e) {
-      if (!mounted) {
-        return;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.message),
-        ),
-      );
-    } catch (_) {
-      if (!mounted) {
-        return;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Unable to verify account. Please try again.',
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isVerifying = false;
-        });
-      }
-    }
-  }
-
-  // ============================================================
   // BUILD
   // ============================================================
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    final isBusy =
-        _isSendingOtp || _isVerifying;
 
     return Scaffold(
       appBar: AppBar(
@@ -272,14 +157,9 @@ void didChangeDependencies() {
           child: Form(
             key: _formKey,
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.stretch,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 24),
-
-                // ==================================================
-                // ICON
-                // ==================================================
 
                 Icon(
                   Icons.verified_user_outlined,
@@ -288,10 +168,6 @@ void didChangeDependencies() {
                 ),
 
                 const SizedBox(height: 24),
-
-                // ==================================================
-                // TITLE
-                // ==================================================
 
                 Text(
                   'Verify your account',
@@ -306,34 +182,27 @@ void didChangeDependencies() {
                 Text(
                   'Your account has not been verified yet. '
                   'Enter your registered email or mobile number '
-                  'to receive a verification OTP.',
+                  'to receive a verification SMS code on your phone.',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium,
                 ),
 
                 const SizedBox(height: 32),
 
-                // ==================================================
-                // EMAIL / MOBILE
-                // ==================================================
-
                 TextFormField(
                   controller: _identifierController,
-                  keyboardType:
-                      TextInputType.emailAddress,
-                  enabled: !isBusy,
+                  keyboardType: TextInputType.emailAddress,
+                  enabled: !_isSendingOtp,
                   decoration: const InputDecoration(
                     labelText: 'Email or Mobile Number',
-                    hintText:
-                        'Enter your registered email or mobile',
+                    hintText: 'Enter your registered email or mobile',
                     prefixIcon: Icon(
                       Icons.person_outline,
                     ),
                     border: OutlineInputBorder(),
                   ),
                   validator: (value) {
-                    if (value == null ||
-                        value.trim().isEmpty) {
+                    if (value == null || value.trim().isEmpty) {
                       return 'Please enter your email or mobile number.';
                     }
 
@@ -343,112 +212,26 @@ void didChangeDependencies() {
 
                 const SizedBox(height: 16),
 
-                // ==================================================
-                // SEND OTP
-                // ==================================================
-
                 SizedBox(
                   height: 52,
                   child: ElevatedButton(
-                    onPressed:
-                        isBusy ? null : _sendOtp,
+                    onPressed: _isSendingOtp ? null : _sendOtp,
                     child: _isSendingOtp
                         ? const SizedBox(
                             width: 22,
                             height: 22,
-                            child:
-                                CircularProgressIndicator(
+                            child: CircularProgressIndicator(
                               strokeWidth: 2,
                             ),
                           )
-                        : Text(
-                            _otpSent
-                                ? 'RESEND OTP'
-                                : 'SEND OTP',
-                          ),
+                        : const Text('SEND SMS OTP'),
                   ),
                 ),
 
-                if (_otpSent) ...[
-                  const SizedBox(height: 28),
-
-                  // ==================================================
-                  // OTP
-                  // ==================================================
-
-                  TextFormField(
-                    controller: _otpController,
-                    keyboardType:
-                        TextInputType.number,
-                    maxLength: 6,
-                    enabled: !isBusy,
-                    decoration:
-                        const InputDecoration(
-                      labelText: 'Verification OTP',
-                      hintText: 'Enter 6-digit OTP',
-                      prefixIcon: Icon(
-                        Icons.lock_outline,
-                      ),
-                      border: OutlineInputBorder(),
-                      counterText: '',
-                    ),
-                    validator: (value) {
-                      if (!_otpSent) {
-                        return null;
-                      }
-
-                      final otp =
-                          value?.trim() ?? '';
-
-                      if (otp.length != 6) {
-                        return 'Enter the 6-digit OTP.';
-                      }
-
-                      if (!RegExp(
-                        r'^\d{6}$',
-                      ).hasMatch(otp)) {
-                        return 'OTP must contain only numbers.';
-                      }
-
-                      return null;
-                    },
-                  ),
-
-                  const SizedBox(height: 20),
-
-                  // ==================================================
-                  // VERIFY BUTTON
-                  // ==================================================
-
-                  SizedBox(
-                    height: 52,
-                    child: ElevatedButton(
-                      onPressed:
-                          isBusy ? null : _verifyOtp,
-                      child: _isVerifying
-                          ? const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child:
-                                  CircularProgressIndicator(
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : const Text(
-                              'VERIFY ACCOUNT',
-                            ),
-                    ),
-                  ),
-                ],
-
                 const SizedBox(height: 24),
 
-                // ==================================================
-                // BACK TO LOGIN
-                // ==================================================
-
                 TextButton(
-                  onPressed: isBusy
+                  onPressed: _isSendingOtp
                       ? null
                       : () {
                           Navigator.pushNamedAndRemoveUntil(

@@ -28,8 +28,11 @@ from services.auth_service import (
     get_user_by_email,
     get_user_by_identifier,
     get_user_by_mobile,
+    normalize_mobile,
     update_password,
 )
+
+from services.firebase_auth_service import verify_firebase_id_token
 
 from services.otp_service import (
     LOGIN_PURPOSE,
@@ -46,6 +49,30 @@ router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
 )
+
+
+def _validate_firebase_phone_claim(firebase_id_token: str, expected_mobile: str) -> None:
+    """Validates a Firebase ID token and ensures its phone_number matches expected_mobile."""
+    try:
+        claims = verify_firebase_id_token(firebase_id_token)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Firebase phone verification could not be validated: {exc}",
+        ) from exc
+
+    token_phone = claims.get("phone_number")
+    if not token_phone:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Firebase token does not contain a verified phone number.",
+        )
+
+    if normalize_mobile(str(token_phone)) != normalize_mobile(expected_mobile):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verified phone number does not match the account mobile number.",
+        )
 
 
 # ============================================================
@@ -97,6 +124,7 @@ def register(
         purpose=REGISTRATION_PURPOSE,
     )
 
+    # Best-effort server SMS; primary OTP delivery is via Firebase Phone Auth on mobile client
     sms_service.send_otp(
         mobile=user.mobile,
         otp=otp,
@@ -205,16 +233,14 @@ def resend_verification_otp(
         purpose=REGISTRATION_PURPOSE,
     )
 
-    print()
-    print("=" * 50)
-    print("VERIFICATION OTP")
-    print(f"Email: {user.email}")
-    print(f"OTP: {otp}")
-    print("=" * 50)
-    print()
+    sms_service.send_otp(
+        mobile=user.mobile,
+        otp=otp,
+    )
 
     return ResendVerificationOTPResponse(
-        message="A new verification OTP has been generated.",
+        message="Ready to verify your mobile number via SMS.",
+        mobile=user.mobile,
         development_otp=None,
     )
 
@@ -293,7 +319,7 @@ def send_login_otp(
     )
 
     return SendLoginOTPResponse(
-        message="A verification code has been sent to your mobile number.",
+        message="Ready to dispatch SMS verification code.",
         mobile=user.mobile,
         development_otp=None,
     )
@@ -361,17 +387,10 @@ def verify_phone_session(
     request: VerifyPhoneSessionRequest,
     db: Session = Depends(get_db),
 ):
-    cleaned_mobile = request.mobile.replace("+91", "").strip()[-10:]
     user = get_user_by_mobile(
         db=db,
-        mobile=cleaned_mobile,
+        mobile=request.mobile,
     )
-
-    if user is None:
-        user = get_user_by_mobile(
-            db=db,
-            mobile=request.mobile,
-        )
 
     if user is None:
         raise HTTPException(
@@ -384,6 +403,9 @@ def verify_phone_session(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Account is inactive.",
         )
+
+    if request.firebase_id_token:
+        _validate_firebase_phone_claim(request.firebase_id_token, user.mobile)
 
     if not user.is_verified:
         user.is_verified = True
@@ -417,13 +439,9 @@ def forgot_password(
     )
 
     if user is None or not user.is_active:
-        return ForgotPasswordResponse(
-            message=(
-                "If an account exists for this "
-                "identifier, a password reset OTP "
-                "has been generated."
-            ),
-            development_otp=None,
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No active account found with that email or mobile number.",
         )
 
     otp = create_otp(
@@ -432,21 +450,15 @@ def forgot_password(
         purpose=PASSWORD_RESET_PURPOSE,
     )
 
-    print()
-    print("=" * 50)
-    print("PASSWORD RESET DEVELOPMENT OTP")
-    print(f"Email: {user.email}")
-    print(f"OTP: {otp}")
-    print("=" * 50)
-    print()
+    sms_service.send_otp(
+        mobile=user.mobile,
+        otp=otp,
+    )
 
     return ForgotPasswordResponse(
-        message=(
-            "If an account exists for this "
-            "identifier, a password reset OTP "
-            "has been generated."
-        ),
-        development_otp=otp,
+        message="Account located. Proceed with SMS OTP verification.",
+        mobile=user.mobile,
+        development_otp=None,
     )
 
 
@@ -473,18 +485,33 @@ def reset_password(
             detail="Invalid password reset request.",
         )
 
-    verified, message = verify_otp(
-        db=db,
-        user=user,
-        otp=request.otp,
-        purpose=PASSWORD_RESET_PURPOSE,
-    )
-
-    if not verified:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=message,
+    if request.firebase_verified:
+        if not request.firebase_id_token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Firebase verification token is required.",
+            )
+        _validate_firebase_phone_claim(request.firebase_id_token, user.mobile)
+    else:
+        if not request.otp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification OTP is required.",
+            )
+        verified, message = verify_otp(
+            db=db,
+            user=user,
+            otp=request.otp,
+            purpose=PASSWORD_RESET_PURPOSE,
         )
+        if not verified:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=message,
+            )
+
+    if not user.is_verified:
+        user.is_verified = True
 
     update_password(
         db=db,

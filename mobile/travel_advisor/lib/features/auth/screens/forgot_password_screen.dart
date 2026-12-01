@@ -27,7 +27,7 @@ class _ForgotPasswordScreenState
   }
 
   // ============================================================
-  // SEND PASSWORD RESET OTP
+  // SEND PASSWORD RESET OTP VIA FIREBASE SMS
   // ============================================================
 
   Future<void> _sendOtp() async {
@@ -41,42 +41,43 @@ class _ForgotPasswordScreenState
       _isSendingOtp = true;
     });
 
+    final identifier = _identifierController.text.trim();
+
     try {
       final response = await ApiService.forgotPassword(
-        identifier: _identifierController.text.trim(),
+        identifier: identifier,
       );
 
       if (!mounted) {
         return;
       }
 
-      final developmentOtp =
-          response['development_otp']?.toString();
+      String? mobile = response['mobile']?.toString();
+      if ((mobile == null || mobile.trim().isEmpty) &&
+          !identifier.contains('@')) {
+        mobile = identifier;
+      }
 
-      if (developmentOtp == null ||
-          developmentOtp.isEmpty) {
+      if (mobile == null || mobile.trim().isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'If an account exists, a reset OTP has been generated.',
+              'No mobile number is linked to this account.',
             ),
+            backgroundColor: AppTheme.danger,
           ),
         );
-
         return;
       }
 
-      debugPrint(
-        'Password Reset Development OTP: $developmentOtp',
-      );
-
       Navigator.pushNamed(
         context,
-        AppRoutes.resetPassword,
+        AppRoutes.otp,
         arguments: {
-          'identifier':
-              _identifierController.text.trim(),
-          'developmentOtp': developmentOtp,
+          'identifier': identifier,
+          'mobile': mobile.trim(),
+          'isLogin': false,
+          'isPasswordReset': true,
         },
       );
     } on ApiException catch (e) {
@@ -87,6 +88,7 @@ class _ForgotPasswordScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e.message),
+          backgroundColor: AppTheme.danger,
         ),
       );
     } catch (_) {
@@ -97,8 +99,9 @@ class _ForgotPasswordScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Something went wrong. Please try again.',
+            'Unable to connect to the server. Please try again.',
           ),
+          backgroundColor: AppTheme.danger,
         ),
       );
     } finally {
@@ -136,10 +139,6 @@ class _ForgotPasswordScreenState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // ======================================================
-                    // ICON
-                    // ======================================================
-
                     const Icon(
                       Icons.lock_reset_rounded,
                       size: 48,
@@ -147,10 +146,6 @@ class _ForgotPasswordScreenState
                     ),
 
                     const SizedBox(height: 28),
-
-                    // ======================================================
-                    // HEADER
-                    // ======================================================
 
                     const Text(
                       'Reset your password',
@@ -164,7 +159,7 @@ class _ForgotPasswordScreenState
                     const SizedBox(height: 10),
 
                     const Text(
-                      'Enter your email or mobile number and we will send you a verification OTP.',
+                      'Enter your registered email or mobile number and we will send a 6-digit SMS code to your phone.',
                       style: TextStyle(
                         fontSize: 15,
                         height: 1.5,
@@ -173,10 +168,6 @@ class _ForgotPasswordScreenState
                     ),
 
                     const SizedBox(height: 36),
-
-                    // ======================================================
-                    // EMAIL / MOBILE
-                    // ======================================================
 
                     const Text(
                       'Email or mobile number',
@@ -211,10 +202,6 @@ class _ForgotPasswordScreenState
 
                     const SizedBox(height: 28),
 
-                    // ======================================================
-                    // SEND OTP BUTTON
-                    // ======================================================
-
                     SizedBox(
                       width: double.infinity,
                       height: 54,
@@ -231,7 +218,7 @@ class _ForgotPasswordScreenState
                                 ),
                               )
                             : const Text(
-                                'SEND OTP',
+                                'SEND SMS OTP',
                                 style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w700,
@@ -242,10 +229,6 @@ class _ForgotPasswordScreenState
                     ),
 
                     const SizedBox(height: 18),
-
-                    // ======================================================
-                    // BACK TO LOGIN
-                    // ======================================================
 
                     SizedBox(
                       width: double.infinity,

@@ -7,6 +7,18 @@ from models.user import User
 password_hash = PasswordHash.recommended()
 
 
+def normalize_mobile(mobile: str) -> str:
+    """Normalizes Indian mobile numbers to canonical 10 digits where applicable."""
+    digits = "".join(ch for ch in (mobile or "") if ch.isdigit())
+    if len(digits) == 12 and digits.startswith("91"):
+        return digits[2:]
+    if len(digits) == 11 and digits.startswith("0"):
+        return digits[1:]
+    if len(digits) > 10:
+        return digits[-10:]
+    return digits or mobile.strip()
+
+
 # ============================================================
 # PASSWORD HASHING
 # ============================================================
@@ -46,10 +58,16 @@ def get_user_by_mobile(
     db: Session,
     mobile: str,
 ) -> User | None:
+    raw = mobile.strip()
+    cleaned = normalize_mobile(raw)
+    candidates = {raw, cleaned}
+    if len(cleaned) == 10 and cleaned.isdigit():
+        candidates.update({f"+91{cleaned}", f"91{cleaned}", f"0{cleaned}"})
+
     return (
         db.query(User)
         .filter(
-            User.mobile == mobile.strip(),
+            User.mobile.in_(list(candidates)),
         )
         .first()
     )
@@ -85,11 +103,14 @@ def create_user(
     mobile: str,
     password: str,
 ) -> User:
+    normalized_mobile = normalize_mobile(mobile)
+    if len(normalized_mobile) < 10:
+        normalized_mobile = mobile.strip()
 
     user = User(
         full_name=full_name.strip(),
         email=email.lower(),
-        mobile=mobile.strip(),
+        mobile=normalized_mobile,
         password_hash=hash_password(password),
         is_verified=False,
         is_active=True,

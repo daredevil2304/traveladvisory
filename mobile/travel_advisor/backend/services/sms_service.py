@@ -10,16 +10,15 @@ class SMSService:
 
     def send_otp(self, mobile: str, otp: str) -> bool:
         """
-        Sends an OTP to the given mobile number.
-        Supports Fast2SMS (India free/paid) or fallback logging.
+        Sends an OTP to the given mobile number via Fast2SMS if verified/funded.
+        Returns True only if the SMS gateway explicitly confirms acceptance.
         """
-        message = f"Your Mumbai-Pune Travel Advisory OTP is: {otp}. Valid for 5 minutes."
+        message = f"Your RouteRadar verification OTP is: {otp}. Valid for 5 minutes."
 
-        # 1. Fast2SMS Integration (Ideal for Indian mobile numbers)
         if getattr(settings, "fast2sms_api_key", None):
             try:
-                # Fast2SMS requires 10-digit number without +91
-                cleaned_mobile = mobile.replace("+91", "").strip()[-10:]
+                digits = "".join(ch for ch in (mobile or "") if ch.isdigit())
+                cleaned_mobile = digits[-10:] if len(digits) >= 10 else mobile.strip()
                 url = "https://www.fast2sms.com/dev/bulkV2"
                 headers = {"authorization": settings.fast2sms_api_key}
                 payload = {
@@ -34,23 +33,25 @@ class SMSService:
                     timeout=5,
                 )
                 if response.status_code == 200:
-                    logger.info("Fast2SMS OTP sent successfully to %s", mobile)
-                    return True
+                    try:
+                        body = response.json()
+                    except Exception:
+                        body = {}
+                    if body.get("return") is True:
+                        logger.info("Fast2SMS OTP sent successfully to %s", cleaned_mobile)
+                        return True
                 logger.warning(
-                    "Fast2SMS failed with status %s: %s",
+                    "Fast2SMS rejected SMS (status %s): %s",
                     response.status_code,
                     response.text,
                 )
+                return False
             except Exception as e:
                 logger.error("Error sending SMS via Fast2SMS: %s", e)
+                return False
 
-        # 2. Local / Development / Free Fallback
-        print("\n" + "=" * 50)
-        print("📱 SMS DISPATCH NOTIFICATION")
-        print(f"Mobile:  {mobile}")
-        print(f"Message: {message}")
-        print("=" * 50 + "\n")
-        return True
+        logger.info("SMS gateway disabled/unconfigured; fallback log for %s: %s", mobile, message)
+        return False
 
 
 sms_service = SMSService()

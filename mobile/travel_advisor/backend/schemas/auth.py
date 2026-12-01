@@ -71,6 +71,7 @@ class ResendVerificationOTPRequest(BaseModel):
 
 class ResendVerificationOTPResponse(BaseModel):
     message: str
+    mobile: str | None = None
     development_otp: str | None = None
 
 
@@ -111,6 +112,7 @@ class ForgotPasswordRequest(BaseModel):
 
 class ForgotPasswordResponse(BaseModel):
     message: str
+    mobile: str | None = None
     development_otp: str | None = None
 
 
@@ -124,7 +126,8 @@ class ResetPasswordRequest(BaseModel):
         max_length=255,
     )
 
-    otp: str = Field(
+    otp: str | None = Field(
+        default=None,
         min_length=6,
         max_length=6,
         pattern=r"^\d{6}$",
@@ -134,6 +137,9 @@ class ResetPasswordRequest(BaseModel):
         min_length=8,
         max_length=128,
     )
+
+    firebase_verified: bool = False
+    firebase_id_token: str | None = None
 
 
 class ResetPasswordResponse(BaseModel):
@@ -175,3 +181,4 @@ class VerifyPhoneSessionRequest(BaseModel):
         max_length=20,
     )
     is_login: bool = False
+    firebase_id_token: str | None = None

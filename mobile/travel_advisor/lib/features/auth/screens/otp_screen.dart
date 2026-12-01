@@ -20,14 +20,12 @@ class _OtpScreenState extends State<OtpScreen> {
 
   final _formKey = GlobalKey<FormState>();
 
-  final List<TextEditingController> _controllers =
-      List.generate(
+  final List<TextEditingController> _controllers = List.generate(
     _otpLength,
     (_) => TextEditingController(),
   );
 
-  final List<FocusNode> _focusNodes =
-      List.generate(
+  final List<FocusNode> _focusNodes = List.generate(
     _otpLength,
     (_) => FocusNode(),
   );
@@ -36,11 +34,16 @@ class _OtpScreenState extends State<OtpScreen> {
 
   int _secondsRemaining = 30;
   bool _isVerifying = false;
+  bool _isSendingOtp = false;
+  bool _isAutoVerified = false;
 
   String? _identifier;
   String? _mobile;
   bool _isLogin = false;
+  bool _isPasswordReset = false;
   String? _verificationId;
+  int? _resendToken;
+  String? _firebaseError;
   bool _hasInitiatedFirebase = false;
 
   @override
@@ -51,46 +54,75 @@ class _OtpScreenState extends State<OtpScreen> {
       _identifier = args['identifier']?.toString() ?? args['email']?.toString();
       _mobile = args['mobile']?.toString();
       _isLogin = args['isLogin'] == true;
+      _isPasswordReset = args['isPasswordReset'] == true;
 
       if (!_hasInitiatedFirebase) {
         _hasInitiatedFirebase = true;
-        _sendFirebaseOtp();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _sendFirebaseOtp();
+          }
+        });
       }
     }
   }
 
-  void _sendFirebaseOtp() {
-    final phone = _mobile ?? _identifier;
-    if (phone == null || phone.isEmpty) return;
+  void _sendFirebaseOtp({bool isResend = false}) {
+    final rawPhone = (_mobile != null && _mobile!.trim().isNotEmpty)
+        ? _mobile!
+        : (_identifier ?? '');
+    if (rawPhone.trim().isEmpty) {
+      setState(() {
+        _isSendingOtp = false;
+        _firebaseError = 'No valid mobile number was provided for SMS OTP.';
+      });
+      return;
+    }
+
+    final formattedPhone = PhoneAuthService.formatPhoneNumber(rawPhone);
+
+    setState(() {
+      _isSendingOtp = true;
+      _firebaseError = null;
+    });
 
     PhoneAuthService.sendOtp(
-      phoneNumber: phone,
-      onCodeSent: (verificationId) {
+      phoneNumber: rawPhone,
+      resendToken: isResend ? _resendToken : null,
+      onCodeSent: (verificationId, newResendToken) {
         if (!mounted) return;
         setState(() {
           _verificationId = verificationId;
+          _resendToken = newResendToken;
+          _isSendingOtp = false;
+          _firebaseError = null;
         });
         _startTimer();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'A verification code has been dispatched to $phone via cellular SMS.',
+              'SMS verification code sent to $formattedPhone.',
             ),
             backgroundColor: AppTheme.forestGreen,
           ),
         );
       },
-      onAutoRetrieval: (smsCode) {
+      onAutoRetrieval: (smsCode) async {
         if (!mounted) return;
         if (smsCode.isNotEmpty && smsCode.length == _otpLength) {
           for (int i = 0; i < _otpLength; i++) {
             _controllers[i].text = smsCode[i];
           }
         }
-        _verifyOtp();
+        _isAutoVerified = true;
+        await _completeVerificationWithFirebaseToken();
       },
       onError: (errorMessage) {
         if (!mounted) return;
+        setState(() {
+          _isSendingOtp = false;
+          _firebaseError = errorMessage;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(errorMessage),
@@ -155,7 +187,6 @@ class _OtpScreenState extends State<OtpScreen> {
     int index,
     String value,
   ) {
-    // Normal single-digit input.
     if (value.length == 1) {
       if (index < _otpLength - 1) {
         _focusNodes[index + 1].requestFocus();
@@ -167,7 +198,6 @@ class _OtpScreenState extends State<OtpScreen> {
       return;
     }
 
-    // Handle pasted OTP.
     if (value.length > 1) {
       final digits = value.replaceAll(
         RegExp(r'[^0-9]'),
@@ -184,8 +214,7 @@ class _OtpScreenState extends State<OtpScreen> {
         _controllers[targetIndex].text = digits[i];
       }
 
-      final nextIndex =
-          (index + digits.length).clamp(
+      final nextIndex = (index + digits.length).clamp(
         0,
         _otpLength - 1,
       );
@@ -205,10 +234,8 @@ class _OtpScreenState extends State<OtpScreen> {
     KeyEvent event,
   ) {
     if (event is KeyDownEvent &&
-        event.logicalKey ==
-            LogicalKeyboardKey.backspace) {
-      if (_controllers[index].text.isEmpty &&
-          index > 0) {
+        event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (_controllers[index].text.isEmpty && index > 0) {
         _controllers[index - 1].clear();
         _focusNodes[index - 1].requestFocus();
 
@@ -228,13 +255,11 @@ class _OtpScreenState extends State<OtpScreen> {
   }
 
   String _getOtp() {
-    return _controllers
-        .map((controller) => controller.text)
-        .join();
+    return _controllers.map((controller) => controller.text).join();
   }
 
-  Future<void> _resendOtp() async {
-    if (_secondsRemaining != 0) {
+  Future<void> _resendOtp({bool ignoreTimer = false}) async {
+    if ((!ignoreTimer && _secondsRemaining != 0) || _isSendingOtp) {
       return;
     }
 
@@ -244,199 +269,49 @@ class _OtpScreenState extends State<OtpScreen> {
 
     _focusNodes.first.requestFocus();
     _startTimer();
-
-    try {
-      final phone = _mobile ?? _identifier;
-      if (phone != null && phone.isNotEmpty) {
-        _sendFirebaseOtp();
-      } else {
-        final id = _identifier ?? _mobile;
-        if (id != null && id.isNotEmpty) {
-          await ApiService.resendVerificationOtp(identifier: id);
-        }
-      }
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'A new verification code has been dispatched.',
-            ),
-          ),
-        );
-      }
-    } on ApiException catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppTheme.danger,
-          ),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Failed to resend code. Please try again.'),
-            backgroundColor: AppTheme.danger,
-          ),
-        );
-      }
-    }
+    _sendFirebaseOtp(isResend: true);
   }
 
-  Future<void> _verifyOtp() async {
-    FocusScope.of(context).unfocus();
-
-    if (!_isOtpComplete()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Please enter all 6 digits of the OTP.',
-          ),
-        ),
-      );
-      return;
-    }
-
-    final otp = _getOtp();
-
+  Future<void> _completeVerificationWithFirebaseToken([String? token]) async {
     setState(() {
       _isVerifying = true;
     });
 
     try {
-      if (_verificationId != null && _verificationId!.isNotEmpty) {
-        await PhoneAuthService.verifyOtp(
-          verificationId: _verificationId!,
-          smsCode: otp,
+      final idToken = token ?? await PhoneAuthService.getCurrentIdToken();
+      if (_isPasswordReset) {
+        if (!mounted) return;
+        setState(() {
+          _isVerifying = false;
+        });
+        Navigator.pushReplacementNamed(
+          context,
+          AppRoutes.resetPassword,
+          arguments: {
+            'identifier': _identifier ?? _mobile,
+            'firebaseVerified': true,
+            'firebaseIdToken': idToken,
+          },
         );
-
-        final phone = _mobile ?? _identifier ?? '';
-        await ApiService.verifyPhoneSession(
-          mobile: phone,
-          isLogin: _isLogin,
-        );
-      } else if (_isLogin) {
-        final mobile = _mobile ?? _identifier;
-        if (mobile == null || mobile.isEmpty) {
-          throw ApiException('Mobile number is required for OTP verification.');
-        }
-
-        await ApiService.loginWithOtp(
-          mobile: mobile,
-          otp: otp,
-        );
-      } else {
-        final id = _identifier ?? _mobile;
-        if (id == null || id.isEmpty) {
-          throw ApiException('Account identifier is required for OTP verification.');
-        }
-
-        await ApiService.verifyOtp(
-          identifier: id,
-          otp: otp,
-        );
-      }
-
-      if (!mounted) {
         return;
       }
+
+      final phone = (_mobile != null && _mobile!.trim().isNotEmpty)
+          ? _mobile!
+          : (_identifier ?? '');
+      await ApiService.verifyPhoneSession(
+        mobile: phone,
+        isLogin: _isLogin,
+        firebaseIdToken: idToken,
+      );
+
+      if (!mounted) return;
 
       setState(() {
         _isVerifying = false;
       });
 
-      await showModalBottomSheet<void>(
-        context: context,
-        isDismissible: false,
-        enableDrag: false,
-        backgroundColor: Colors.transparent,
-        builder: (context) {
-          return Container(
-            padding: const EdgeInsets.fromLTRB(
-              24,
-              28,
-              24,
-              28,
-            ),
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(28),
-              ),
-            ),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 68,
-                    height: 68,
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(
-                        alpha: 0.10,
-                      ),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.check_rounded,
-                      color: AppTheme.primary,
-                      size: 38,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Text(
-                    _isLogin ? 'Login verified!' : 'Account verified!',
-                    style: const TextStyle(
-                      fontSize: 23,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _isLogin
-                        ? 'You have successfully signed in. Let’s plan your journey.'
-                        : 'Your account has been successfully verified. Let’s personalise your travel experience.',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      height: 1.5,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 54,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        Navigator.pushNamedAndRemoveUntil(
-                          context,
-                          AppRoutes.dashboard,
-                          (route) => false,
-                        );
-                      },
-                      child: const Text(
-                        'CONTINUE',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      );
+      await _showSuccessSheet();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -450,6 +325,282 @@ class _OtpScreenState extends State<OtpScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _verifyOtp() async {
+    FocusScope.of(context).unfocus();
+
+    if (_isAutoVerified) {
+      await _completeVerificationWithFirebaseToken();
+      return;
+    }
+
+    if (!_isOtpComplete()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please enter all 6 digits of the OTP.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (_verificationId == null || _verificationId!.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _firebaseError ??
+                'SMS session has not started yet. Tap Retry SMS above.',
+          ),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return;
+    }
+
+    final otp = _getOtp();
+
+    setState(() {
+      _isVerifying = true;
+    });
+
+    try {
+      final idToken = await PhoneAuthService.verifyOtp(
+        verificationId: _verificationId!,
+        smsCode: otp,
+      );
+      await _completeVerificationWithFirebaseToken(idToken);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isVerifying = false;
+      });
+      final msg = e is ApiException ? e.message : e.toString();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showSuccessSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: Colors.transparent,
+      builder: (context) {
+        return Container(
+          padding: const EdgeInsets.fromLTRB(
+            24,
+            28,
+            24,
+            28,
+          ),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(28),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 68,
+                  height: 68,
+                  decoration: BoxDecoration(
+                    color: AppTheme.primary.withValues(
+                      alpha: 0.10,
+                    ),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.check_rounded,
+                    color: AppTheme.primary,
+                    size: 38,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  _isLogin ? 'Login verified!' : 'Account verified!',
+                  style: const TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _isLogin
+                      ? 'You have successfully signed in. Let’s plan your journey.'
+                      : 'Your account has been successfully verified. Let’s personalise your travel experience.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                SizedBox(
+                  width: double.infinity,
+                  height: 54,
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      Navigator.pushNamedAndRemoveUntil(
+                        context,
+                        AppRoutes.dashboard,
+                        (route) => false,
+                      );
+                    },
+                    child: const Text(
+                      'CONTINUE',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSmsStatusBanner() {
+    final targetPhone = (_mobile != null && _mobile!.trim().isNotEmpty)
+        ? PhoneAuthService.formatPhoneNumber(_mobile!)
+        : (_identifier ?? '');
+
+    if (_isSendingOtp) {
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppTheme.primary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppTheme.primary.withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          children: [
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Requesting cellular SMS code for $targetPhone...',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_firebaseError != null) {
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppTheme.danger.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppTheme.danger.withValues(alpha: 0.4)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: AppTheme.danger,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _firebaseError!,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      height: 1.4,
+                      color: AppTheme.danger,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => _resendOtp(ignoreTimer: true),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('RETRY SMS'),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_verificationId != null && _verificationId!.isNotEmpty) {
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppTheme.mint,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: AppTheme.forestGreen.withValues(alpha: 0.35),
+          ),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.mark_chat_read_outlined,
+              color: AppTheme.forestGreen,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'SMS code dispatched to $targetPhone',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.forestGreen,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
   }
 
   Widget _buildOtpBox(int index) {
@@ -530,6 +681,23 @@ class _OtpScreenState extends State<OtpScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final displayPhone = (_mobile != null && _mobile!.trim().isNotEmpty)
+        ? PhoneAuthService.formatPhoneNumber(_mobile!)
+        : 'your registered mobile number';
+
+    String title = 'Verify your account';
+    String subtitle =
+        'Enter the 6-digit verification code sent via SMS to $displayPhone.';
+    if (_isPasswordReset) {
+      title = 'Verify mobile to reset password';
+      subtitle =
+          'Enter the 6-digit verification code sent via SMS to $displayPhone.';
+    } else if (_isLogin) {
+      title = 'Sign in with OTP';
+      subtitle =
+          'Enter the 6-digit verification code sent via SMS to $displayPhone.';
+    }
+
     return Scaffold(
       backgroundColor: AppTheme.lightMint,
       body: SafeArea(
@@ -543,8 +711,7 @@ class _OtpScreenState extends State<OtpScreen> {
           child: Form(
             key: _formKey,
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 IconButton(
                   onPressed: () {
@@ -564,8 +731,7 @@ class _OtpScreenState extends State<OtpScreen> {
                     width: 76,
                     height: 76,
                     decoration: BoxDecoration(
-                      color:
-                          AppTheme.primary.withValues(
+                      color: AppTheme.primary.withValues(
                         alpha: 0.10,
                       ),
                       shape: BoxShape.circle,
@@ -582,10 +748,10 @@ class _OtpScreenState extends State<OtpScreen> {
 
                 Center(
                   child: Text(
-                    _isLogin ? 'Sign in with OTP' : 'Verify your account',
+                    title,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                      fontSize: 30,
+                      fontSize: 28,
                       fontWeight: FontWeight.w800,
                       color: AppTheme.textPrimary,
                     ),
@@ -596,9 +762,7 @@ class _OtpScreenState extends State<OtpScreen> {
 
                 Center(
                   child: Text(
-                    _isLogin
-                        ? 'Enter the 6-digit verification code sent to ${_mobile ?? "your mobile"}.'
-                        : 'Enter the 6-digit verification code sent to your registered mobile number.',
+                    subtitle,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       fontSize: 14,
@@ -608,7 +772,9 @@ class _OtpScreenState extends State<OtpScreen> {
                   ),
                 ),
 
-                const SizedBox(height: 36),
+                const SizedBox(height: 24),
+
+                _buildSmsStatusBanner(),
 
                 const Text(
                   'Verification code',
@@ -622,8 +788,7 @@ class _OtpScreenState extends State<OtpScreen> {
 
                 AutofillGroup(
                   child: Row(
-                    mainAxisAlignment:
-                        MainAxisAlignment.spaceBetween,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: List.generate(
                       _otpLength,
                       (index) {
@@ -637,16 +802,15 @@ class _OtpScreenState extends State<OtpScreen> {
 
                 Center(
                   child: TextButton(
-                    onPressed:
-                        _secondsRemaining == 0
-                            ? _resendOtp
-                            : null,
+                    onPressed: (_secondsRemaining == 0 && !_isSendingOtp)
+                        ? () => _resendOtp()
+                        : null,
                     child: Text(
-                      _secondsRemaining == 0
-                          ? 'RESEND OTP'
-                          : 'Resend OTP in '
-                              '$_secondsRemaining'
-                              's',
+                      _isSendingOtp
+                          ? 'Sending SMS...'
+                          : (_secondsRemaining == 0
+                              ? 'RESEND OTP'
+                              : 'Resend OTP in ${_secondsRemaining}s'),
                     ),
                   ),
                 ),
@@ -657,26 +821,23 @@ class _OtpScreenState extends State<OtpScreen> {
                   width: double.infinity,
                   height: 56,
                   child: ElevatedButton(
-                    onPressed:
-                        _isVerifying
-                            ? null
-                            : _verifyOtp,
+                    onPressed: _isVerifying ? null : _verifyOtp,
                     child: _isVerifying
                         ? const SizedBox(
                             width: 22,
                             height: 22,
-                            child:
-                                CircularProgressIndicator(
+                            child: CircularProgressIndicator(
                               strokeWidth: 2.5,
                               color: Colors.white,
                             ),
                           )
-                        : const Text(
-                            'VERIFY & CONTINUE',
-                            style: TextStyle(
+                        : Text(
+                            _isPasswordReset
+                                ? 'VERIFY & RESET PASSWORD'
+                                : 'VERIFY & CONTINUE',
+                            style: const TextStyle(
                               fontSize: 16,
-                              fontWeight:
-                                  FontWeight.w700,
+                              fontWeight: FontWeight.w700,
                               letterSpacing: 0.4,
                             ),
                           ),
@@ -690,15 +851,13 @@ class _OtpScreenState extends State<OtpScreen> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius:
-                        BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(16),
                     border: Border.all(
                       color: AppTheme.border,
                     ),
                   ),
                   child: const Row(
-                    crossAxisAlignment:
-                        CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
                         Icons.security_rounded,
@@ -708,12 +867,11 @@ class _OtpScreenState extends State<OtpScreen> {
                       SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          'Your verification code is used only to verify your account.',
+                          'Your verification code is sent via Firebase SMS and is used only to verify your identity.',
                           style: TextStyle(
                             fontSize: 13,
                             height: 1.45,
-                            color:
-                                AppTheme.textSecondary,
+                            color: AppTheme.textSecondary,
                           ),
                         ),
                       ),
