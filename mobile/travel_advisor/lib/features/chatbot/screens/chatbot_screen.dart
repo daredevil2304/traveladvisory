@@ -328,6 +328,13 @@ class _ChatbotScreenState
 
     if (value.contains('Share Live Update')) {
       _addUserMessage(value);
+      if (_liveUpdatesSubmitted) {
+        _addBotMessage(
+          '✅ Your live road update has already been shared to **Live Road Updates**.',
+          quickReplies: _postAnalysisQuickReplies(),
+        );
+        return;
+      }
       _startLiveUpdatesQuestionnaire();
       return;
     }
@@ -1670,14 +1677,8 @@ final Map<String, dynamic> analysisData =
     if (skipped) {
       _liveUpdatesSubmitted = true;
       _addBotMessage(
-        'Live road updates skipped. Feel free to ask any questions regarding your route or share an update anytime!',
-        quickReplies: const [
-          'Why is this score low?',
-          'Which road section needs care?',
-          'What precautions should I take?',
-          '📢 Share Live Update',
-          '📊 Open Report Again',
-        ],
+        'Live road updates skipped. Feel free to ask any questions regarding your route!',
+        quickReplies: _postAnalysisQuickReplies(),
       );
       return;
     }
@@ -1762,14 +1763,7 @@ final Map<String, dynamic> analysisData =
     _liveUpdatesSubmitted = true;
     _addBotMessage(
       '✅ Thank you! Your live update for **$segName** has been recorded and broadcast to all travelers in **Live Road Updates**.\n\nFeel free to ask any questions regarding road conditions, traffic delays, or Ghat weather along your route.',
-      quickReplies: const [
-        'Why is this score low?',
-        'Which road section needs care?',
-        'What precautions should I take?',
-        '📢 Share Live Update',
-        '📊 Open Report Again',
-        '🚨 View Live Road Updates',
-      ],
+      quickReplies: _postAnalysisQuickReplies(),
     );
   }
 
@@ -2006,6 +2000,17 @@ final Map<String, dynamic> analysisData =
 // POST-ANALYSIS CHAT
 // ============================================================
 
+  List<String> _postAnalysisQuickReplies() {
+    return [
+      'Why is this score low?',
+      'Which road section needs care?',
+      'What precautions should I take?',
+      if (!_liveUpdatesSubmitted) '📢 Share Live Update',
+      '📊 Open Report Again',
+      '🚨 View Live Road Updates',
+    ];
+  }
+
   Future<void> _handlePostAnalysisMessage(
     String message,
   ) async {
@@ -2027,13 +2032,7 @@ final Map<String, dynamic> analysisData =
     if (!_isMeaningfulQuery(userMessage)) {
       _addBotMessage(
         'Please give a valid input. You can ask about road safety, traffic delays, Ghat weather, or tap an option below.',
-        quickReplies: const [
-          'Why is this score low?',
-          'Which road section needs care?',
-          'What precautions should I take?',
-          '📢 Share Live Update',
-          '📊 Open Report Again',
-        ],
+        quickReplies: _postAnalysisQuickReplies(),
       );
       return;
     }
@@ -2066,14 +2065,10 @@ final Map<String, dynamic> analysisData =
           _isTyping = false;
         });
 
-        _addBotMessage(_resolveSegmentName(answer), quickReplies: const [
-          'Why is this score low?',
-          'Which road section needs care?',
-          'What precautions should I take?',
-          '📢 Share Live Update',
-          '📊 Open Report Again',
-          '🚨 View Live Road Updates',
-        ]);
+        _addBotMessage(
+          _resolveSegmentName(answer),
+          quickReplies: _postAnalysisQuickReplies(),
+        );
         return;
       }
     } catch (e) {
@@ -2094,14 +2089,10 @@ final Map<String, dynamic> analysisData =
       _isTyping = false;
     });
 
-    _addBotMessage(dynamicAnswer, quickReplies: const [
-      'Why is this score low?',
-      'Which road section needs care?',
-      'What precautions should I take?',
-      '📢 Share Live Update',
-      '📊 Open Report Again',
-      '🚨 View Live Road Updates',
-    ]);
+    _addBotMessage(
+      dynamicAnswer,
+      quickReplies: _postAnalysisQuickReplies(),
+    );
   }
 
   String? _generateGroundedAnalysisAnswer(String query) {
